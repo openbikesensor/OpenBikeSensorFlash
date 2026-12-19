@@ -37,7 +37,9 @@ to allow a small partition size.
 The OBS Classic and OBS Pro use the same flash app. The main firmware stages
 the update on the SD card at `/sdflash/app.bin` and boots the flash app. The flash
 app checks the SHA-256 digest, installs the firmware in `ota_0`, then selects
-that partition and reboots. Progress and errors are logged on serial at 115200 baud.
+that partition and reboots. The OLED shows the current stage and a progress bar
+while writing firmware. The update can run with the display disconnected.
+Progress and errors are also logged on serial at 115200 baud.
 
 On older layouts, the flash app writes the partition table and moves itself
 into `ota_1` before installing the firmware. This requires
