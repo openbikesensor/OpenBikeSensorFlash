@@ -34,10 +34,15 @@ to allow a small partition size.
 
 ## Details
 
-SPI_FLASH_DANGEROUS_WRITE - must be set to allow
+The OBS Classic and OBS Pro use the same flash app. The main firmware stages
+the update on the SD card at `/sdflash/app.bin` and boots the flash app. The flash
+app checks the SHA-256 digest, installs the firmware in `ota_0`, then selects
+that partition and reboots. Progress and errors are logged on serial at 115200 baud.
 
-Partition table after the update is binary stored in `partition_table` you
-can see the content in `main/sd-partition-table.csv` it results in the following:
+On older layouts, the flash app writes the partition table and moves itself
+into `ota_1` before installing the firmware. This requires
+`CONFIG_SPI_FLASH_DANGEROUS_WRITE_ALLOWED` in `sdkconfig.defaults`.
+The resulting layout is recorded in `src/sd-partition-table.csv`.
 
     # Name,   Type, SubType, Offset,  Size, Flags
     nvs,      data, nvs,     0x009000, 0x005000,
@@ -51,5 +56,12 @@ and let existing `spiffs` data intact.
 
 ## Compile
 
-If the build fails with '', remove all `CMake*.txt` files and run `platformio run` which
-worked for me.
+Build with PlatformIO Core 6.2.0.
+
+```sh
+platformio run
+```
+
+The release `flash.bin` is `.pio/build/esp32dev/firmware.bin`. It must fit in the
+256 KiB `flashApp` partition. To replace the flash app on an existing OBS,
+upload this binary through **Update Flash App** in the OBS web interface.
