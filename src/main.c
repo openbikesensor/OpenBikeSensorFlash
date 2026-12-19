@@ -25,6 +25,7 @@
 #include "esp_flash.h"
 #include "esp_system.h"
 #include "esp_ota_ops.h"
+#include "esp_flash_partitions.h"
 #include "esp_log.h"
 #include "esp_vfs.h"
 #include "esp_vfs_fat.h"
@@ -115,7 +116,7 @@ static void ensurePartition(const esp_partition_t *target) {
 static void write_partition_table() {
     ESP_LOGI(TAG, "Will replace partition table.");
     ESP_LOGD(TAG, "Will erase partition table.");
-    ESP_ERROR_CHECK(esp_flash_erase_region(NULL, CONFIG_PARTITION_TABLE_OFFSET, 0x2000));
+    ESP_ERROR_CHECK(esp_flash_erase_region(NULL, CONFIG_PARTITION_TABLE_OFFSET, ESP_PARTITION_TABLE_SIZE));
     ESP_LOGD(TAG, "Will write new partition table.");
     ESP_ERROR_CHECK(esp_flash_write(NULL, partition_table, CONFIG_PARTITION_TABLE_OFFSET, sizeof(partition_table)));
     ESP_LOGI(TAG, "New partition table created, will restart.");
