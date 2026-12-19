@@ -161,7 +161,6 @@ jobs:
         name: obs-flash-${{ env.OBS_FLASH_VERSION }}
         path: |
           flash.bin
-          sonarqube-out/build-wrapper-dump.json
           COPYRIGHT-ESP.html
           LICENSE
         if-no-files-found: error
