@@ -25,12 +25,14 @@
 #include "esp_flash.h"
 #include "esp_system.h"
 #include "esp_ota_ops.h"
+#include "esp_flash_partitions.h"
 #include "esp_log.h"
 #include "esp_vfs.h"
 #include "esp_vfs_fat.h"
+#include "flash_display.h"
 
 // Version only change the "vN.M" part if needed.
-const char *VERSION = "v0.3" BUILD_NUMBER;
+const char *VERSION = "v0.4" BUILD_NUMBER;
 
 // SD Card
 // Selected the same values as for the OBS!
@@ -69,7 +71,15 @@ const uint8_t partition_table[] = {
 
 static const char *TAG = "flash-sd";
 
+static esp_err_t showUpdateError(esp_err_t result) {
+    if (result != ESP_OK) {
+        flash_display_message("UPDATE FAILED");
+    }
+    return result;
+}
+
 static void fail(const char *message) {
+    flash_display_message("UPDATE FAILED");
     ESP_LOGE(TAG, "Fatal error %s.", message);
     ESP_LOGE(TAG, "Will abort in a moment.");
     sleep(30);
@@ -95,29 +105,31 @@ static void ensurePartition(const esp_partition_t *target) {
     ESP_LOGI(TAG, "Running partition: %s", running->label);
 
     if (running != target) {
-        ESP_ERROR_CHECK(esp_partition_erase_range(target, 0, target->size));
+        flash_display_message("MOVING FLASH APP");
+        ESP_ERROR_CHECK(showUpdateError(esp_partition_erase_range(target, 0, target->size)));
         ESP_LOGI(TAG, "Copying %s (0x%06lx) -> %s (0x%06lx) 0x%lx bytes",
                  running->label, running->address,
                  target->label, target->address, target->size);
         const uint16_t s = 8192;
         void *buffer = malloc(s);
         for (size_t i = 0; i < target->size; i += s) {
-            ESP_ERROR_CHECK(esp_partition_read(running, i, buffer, s));
-            ESP_ERROR_CHECK(esp_partition_write(target, i, buffer, s));
+            ESP_ERROR_CHECK(showUpdateError(esp_partition_read(running, i, buffer, s)));
+            ESP_ERROR_CHECK(showUpdateError(esp_partition_write(target, i, buffer, s)));
         }
         free(buffer);
-        ESP_ERROR_CHECK(esp_ota_set_boot_partition(target));
+        ESP_ERROR_CHECK(showUpdateError(esp_ota_set_boot_partition(target)));
         ESP_LOGI(TAG, "Partition swap done, will restart.");
         esp_restart();
     }
 }
 
 static void write_partition_table() {
+    flash_display_message("UPDATING LAYOUT");
     ESP_LOGI(TAG, "Will replace partition table.");
     ESP_LOGD(TAG, "Will erase partition table.");
-    ESP_ERROR_CHECK(esp_flash_erase_region(NULL, CONFIG_PARTITION_TABLE_OFFSET, 0x2000));
+    ESP_ERROR_CHECK(showUpdateError(esp_flash_erase_region(NULL, CONFIG_PARTITION_TABLE_OFFSET, ESP_PARTITION_TABLE_SIZE)));
     ESP_LOGD(TAG, "Will write new partition table.");
-    ESP_ERROR_CHECK(esp_flash_write(NULL, partition_table, CONFIG_PARTITION_TABLE_OFFSET, sizeof(partition_table)));
+    ESP_ERROR_CHECK(showUpdateError(esp_flash_write(NULL, partition_table, CONFIG_PARTITION_TABLE_OFFSET, sizeof(partition_table))));
     ESP_LOGI(TAG, "New partition table created, will restart.");
     esp_restart();
 }
@@ -151,11 +163,11 @@ static sdmmc_card_t *mountSdCard() {
             .quadhd_io_num = -1,
             .max_transfer_sz = 4000,
     };
-    ESP_ERROR_CHECK(spi_bus_initialize(host.slot, &bus_cfg, SPI_DMA_CHAN));
+    ESP_ERROR_CHECK(showUpdateError(spi_bus_initialize(host.slot, &bus_cfg, SPI_DMA_CHAN)));
     sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
     slot_config.gpio_cs = PIN_NUM_CS;
     slot_config.host_id = host.slot;
-    ESP_ERROR_CHECK(esp_vfs_fat_sdspi_mount(MOUNT_POINT, &host, &slot_config, &mount_config, &card));
+    ESP_ERROR_CHECK(showUpdateError(esp_vfs_fat_sdspi_mount(MOUNT_POINT, &host, &slot_config, &mount_config, &card)));
     ESP_LOGI(TAG, "SD card mounted");
     return card;
 }
@@ -168,17 +180,22 @@ static FILE *openAppFile() {
     return f;
 }
 
-static void flashFromSd(const esp_partition_t *appPartition) {
+static void flashFromSd(const esp_partition_t *appPartition, size_t fileSize) {
+    flash_display_message("INSTALLING FIRMWARE");
+    flash_display_progress(0, fileSize);
     ESP_LOGI(TAG, "Will flash from SD card.");
     FILE *f = openAppFile();
     esp_ota_handle_t out_handle;
-    esp_ota_begin(appPartition, OTA_SIZE_UNKNOWN/*?*/, &out_handle);
+    ESP_ERROR_CHECK(showUpdateError(esp_ota_begin(appPartition, OTA_SIZE_UNKNOWN, &out_handle)));
 
     const uint16_t size = 8192;
     void *buffer = malloc(size);
-    uint32_t read;
+    size_t read;
+    size_t written = 0;
     while ((read = fread(buffer, 1, size, f)) > 0) {
-        ESP_ERROR_CHECK(esp_ota_write(out_handle, buffer, read));
+        ESP_ERROR_CHECK(showUpdateError(esp_ota_write(out_handle, buffer, read)));
+        written += read;
+        flash_display_progress(written, fileSize);
     }
     free(buffer);
     if (!feof(f)) {
@@ -186,7 +203,7 @@ static void flashFromSd(const esp_partition_t *appPartition) {
     }
     fclose(f);
 
-    ESP_ERROR_CHECK(esp_ota_end(out_handle));
+    ESP_ERROR_CHECK(showUpdateError(esp_ota_end(out_handle)));
     ESP_LOGI(TAG, "Flash from SD card done.");
 }
 
@@ -214,12 +231,16 @@ static void calculateSha256(FILE *f, uint8_t *shaResult, int32_t bytes) {
     mbedtls_md_free(&ctx);
 }
 
-static void assertValidAppBin() {
+static size_t assertValidAppBin() {
     FILE *f = openAppFile();
 
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fail("Failed to seek '" FLASH_APP_FILENAME "'");
+    }
     const int32_t fileSize = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    if (fileSize <= HASH_LEN || fseek(f, 0, SEEK_SET) != 0) {
+        fail("Invalid firmware file");
+    }
     ESP_LOGI(TAG, "Found '" FLASH_APP_FILENAME "' size %0lx", fileSize);
     if (fileSize > APP_PARTITION_SIZE) {
         fail("Firmware to flash is to large.");
@@ -232,6 +253,7 @@ static void assertValidAppBin() {
     for (int i = 0; i < HASH_LEN; i++) {
         int c = fgetc(f);
         if (shaResult[i] != c) {
+            flash_display_message("UPDATE FAILED");
             ESP_LOGE(TAG, "%02x != %02x", (int) shaResult[i], (int) c);
             ESP_ERROR_CHECK_WITHOUT_ABORT(
                     esp_ota_mark_app_invalid_rollback_and_reboot());
@@ -240,6 +262,7 @@ static void assertValidAppBin() {
     }
     fclose(f);
     ESP_LOGI(TAG, "File check valid.");
+    return fileSize;
 }
 
 void app_main() {
@@ -253,8 +276,10 @@ void app_main() {
     ESP_LOGI(TAG, "Running partition: %s", running->label);
     logAppVersion(running);
 
+    flash_display_init();
+    flash_display_message("CHECKING SD IMAGE");
     sdmmc_card_t *card = mountSdCard();
-    assertValidAppBin();
+    const size_t fileSize = assertValidAppBin();
 
     esp_ota_mark_app_valid_cancel_rollback();
 
@@ -269,6 +294,7 @@ void app_main() {
                                                               ESP_PARTITION_SUBTYPE_ANY,
                                                               NULL);
         if (app->address != 0x10000) {
+            flash_display_message("UPDATE FAILED");
             ESP_LOGE(TAG, "FATAL: 1st app partition '%s' unexpected start address: 0x%06lx",
                      app->label, app->address);
             abort();
@@ -278,9 +304,10 @@ void app_main() {
 
     const esp_partition_t *appPartition = ensureNewPartitionTable();
 
-    flashFromSd(appPartition);
+    flashFromSd(appPartition, fileSize);
     logAppVersion(appPartition);
-    ESP_ERROR_CHECK(esp_ota_set_boot_partition(appPartition));
+    ESP_ERROR_CHECK(showUpdateError(esp_ota_set_boot_partition(appPartition)));
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_vfs_fat_sdcard_unmount(MOUNT_POINT, card));
+    flash_display_message("UPDATE COMPLETE");
     esp_restart();
 }

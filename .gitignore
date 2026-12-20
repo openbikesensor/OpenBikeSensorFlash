@@ -5,6 +5,9 @@
 .vscode/ipch
 cmake-*/
 sdkconfig.old
+sdkconfig.esp32dev
+sdkconfig.esp32dev.old
 venv
 CMakeLists.txt
 .vscode
+.idea
