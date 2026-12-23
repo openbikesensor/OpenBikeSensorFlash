@@ -98,6 +98,10 @@ void flash_display_init(void) {
     if (esp_lcd_panel_init(panel) != ESP_OK) {
         goto free_panel;
     }
+    // The SSD1306 can retain the main firmware's inversion across a reboot.
+    if (esp_lcd_panel_invert_color(panel, false) != ESP_OK) {
+        goto free_panel;
+    }
 
     uint8_t blank[OLED_WIDTH] = {0};
     for (int y = 0; y < OLED_HEIGHT; y += PAGE_HEIGHT) {
@@ -128,27 +132,49 @@ static void draw_page(int y, const uint8_t *pixels) {
     }
 }
 
-void flash_display_message(const char *text) {
+// Expand the same glyphs to 2x for headings (up to ten characters).
+static void draw_text(int y, const char *text, int scale) {
+    const size_t spacing = (sizeof(glyphs[0]) + 1) * scale;
+    const size_t length = strnlen(text, OLED_WIDTH / spacing);
+    const size_t start = (OLED_WIDTH - length * spacing) / 2;
+    for (int page = 0; page < scale; ++page) {
+        uint8_t pixels[OLED_WIDTH] = {0};
+        for (size_t i = 0; i < length; ++i) {
+            const char letter = text[i];
+            if (letter < 'A' || letter > 'Z') {
+                continue;
+            }
+            for (int col = 0; col < 5; ++col) {
+                uint8_t bits = glyphs[letter - 'A'][col];
+                size_t x = start + i * spacing + col * scale;
+                if (scale == 1) {
+                    pixels[x] = bits;
+                } else {
+                    uint8_t expanded = 0;
+                    for (int bit = 0; bit < 4; ++bit) {
+                        if (bits & (1 << (page * 4 + bit))) {
+                            expanded |= 3 << (bit * 2);
+                        }
+                    }
+                    pixels[x] = pixels[x + 1] = expanded;
+                }
+            }
+        }
+        draw_page(y + page * PAGE_HEIGHT, pixels);
+    }
+}
+
+void flash_display_message(const char *title, const char *detail, const char *hint) {
     if (!display) {
         return;
     }
-
-    uint8_t pixels[OLED_WIDTH] = {0};
-    const size_t spacing = sizeof(glyphs[0]) + 1;
-    const size_t length = strnlen(text, OLED_WIDTH / spacing);
-    const size_t start = (OLED_WIDTH - length * spacing) / 2;
-    for (size_t i = 0; i < length; ++i) {
-        const char letter = text[i];
-        if (letter >= 'A' && letter <= 'Z') {
-            memcpy(&pixels[start + i * spacing], glyphs[letter - 'A'], sizeof(glyphs[0]));
-        }
-    }
-    draw_page(TEXT_Y, pixels);
     if (last_step >= 0) {
-        memset(pixels, 0, sizeof(pixels));
-        draw_page(BAR_Y, pixels);
+        draw_text(BAR_Y, "", 1);
         last_step = -1;
     }
+    draw_text(0, title, 2);
+    draw_text(TEXT_Y, detail, 1);
+    draw_text(56, hint, 1);
 }
 
 void flash_display_progress(size_t written, size_t total) {
